@@ -40,6 +40,7 @@ import org.apache.hc.client5.http.AuthenticationStrategy;
 import org.apache.hc.client5.http.auth.AuthChallenge;
 import org.apache.hc.client5.http.auth.AuthExchange;
 import org.apache.hc.client5.http.auth.AuthScheme;
+import org.apache.hc.client5.http.auth.AuthSchemeFactory;
 import org.apache.hc.client5.http.auth.AuthenticationException;
 import org.apache.hc.client5.http.auth.ChallengeType;
 import org.apache.hc.client5.http.auth.CredentialsProvider;
@@ -56,6 +57,7 @@ import org.apache.hc.core5.http.HttpResponse;
 import org.apache.hc.core5.http.HttpStatus;
 import org.apache.hc.core5.http.NameValuePair;
 import org.apache.hc.core5.http.ParseException;
+import org.apache.hc.core5.http.config.Lookup;
 import org.apache.hc.core5.http.message.BasicHeader;
 import org.apache.hc.core5.http.message.MessageSupport;
 import org.apache.hc.core5.http.protocol.HttpContext;
@@ -364,6 +366,65 @@ public class AuthenticationHandler {
             return true;
         }
         return false;
+    }
+
+    /**
+     * Selects a new instance of the auth scheme with the given name for preemptive authentication
+     * if the {@link CredentialsProvider} in the execution context has credentials for it.
+     * The {@link AuthExchange} is left unchanged if an authentication handshake is in progress,
+     * the scheme is not supported or no credentials are available.
+     *
+     * @param host the hostname of the opposite endpoint.
+     * @param challengeType the challenge type (target or proxy).
+     * @param schemeName the name of the auth scheme.
+     * @param authExchange the current authentication exchange state. Gets updated.
+     * @param context the current execution context.
+     * @return {@code true} if the auth scheme has been selected, {@code false} otherwise.
+     *
+     * @since 5.7
+     */
+    public boolean selectPreemptively(
+            final HttpHost host,
+            final ChallengeType challengeType,
+            final String schemeName,
+            final AuthExchange authExchange,
+            final HttpContext context) {
+        final HttpClientContext clientContext = HttpClientContext.cast(context);
+        final String exchangeId = clientContext.getExchangeId();
+        final AuthExchange.State state = authExchange.getState();
+        if (state == AuthExchange.State.CHALLENGED || state == AuthExchange.State.HANDSHAKE) {
+            return false;
+        }
+        final CredentialsProvider credsProvider = clientContext.getCredentialsProvider();
+        final Lookup<AuthSchemeFactory> registry = clientContext.getAuthSchemeRegistry();
+        if (credsProvider == null || registry == null) {
+            return false;
+        }
+        final AuthSchemeFactory authSchemeFactory = registry.lookup(schemeName);
+        if (authSchemeFactory == null) {
+            if (LOG.isWarnEnabled()) {
+                LOG.warn("{} Authentication scheme {} not supported", exchangeId, schemeName);
+            }
+            return false;
+        }
+        final AuthScheme authScheme = authSchemeFactory.create(clientContext);
+        try {
+            if (!authScheme.isResponseReady(host, challengeType, credsProvider, clientContext)) {
+                return false;
+            }
+        } catch (final AuthenticationException ex) {
+            if (LOG.isWarnEnabled()) {
+                LOG.warn("{} {} authentication error: {}", exchangeId, authScheme, ex.getMessage());
+            }
+            return false;
+        }
+        if (LOG.isDebugEnabled()) {
+            LOG.debug("{} Authenticating preemptively with {} using {} scheme", exchangeId, host.toHostString(),
+                    authScheme.getName());
+        }
+        authExchange.reset();
+        authExchange.select(authScheme);
+        return true;
     }
 
     /**

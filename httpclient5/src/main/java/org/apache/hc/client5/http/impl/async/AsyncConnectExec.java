@@ -404,7 +404,12 @@ public final class AsyncConnectExec implements AsyncExecChainHandler {
 
         final AuthExchange proxyAuthExchange = proxy != null ? clientContext.getAuthExchange(proxy) : new AuthExchange();
 
-        if (authCacheKeeper != null) {
+        final RequestConfig config = clientContext.getRequestConfigOrDefault();
+        final String preemptiveAuthScheme = config.getProxyPreemptiveAuthScheme();
+        final boolean preemptive = proxy != null && preemptiveAuthScheme != null && config.isAuthenticationEnabled()
+                && authenticator.selectPreemptively(
+                        proxy, ChallengeType.PROXY, preemptiveAuthScheme, proxyAuthExchange, clientContext);
+        if (!preemptive && authCacheKeeper != null) {
             authCacheKeeper.loadPreemptivelyFromCache(proxy, null, proxyAuthExchange, clientContext);
         }
 
