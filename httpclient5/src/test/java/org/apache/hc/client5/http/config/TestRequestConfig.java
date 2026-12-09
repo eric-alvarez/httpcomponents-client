@@ -57,6 +57,7 @@ class TestRequestConfig {
         Assertions.assertNull(config.getCookieSpec());
         Assertions.assertNull(config.getTargetPreferredAuthSchemes());
         Assertions.assertNull(config.getProxyPreferredAuthSchemes());
+        Assertions.assertNull(config.getProxyPreemptiveAuthScheme());
         Assertions.assertTrue(config.isContentCompressionEnabled());
     }
 
@@ -72,6 +73,7 @@ class TestRequestConfig {
                 .setCookieSpec(StandardCookieSpec.STRICT)
                 .setTargetPreferredAuthSchemes(Collections.singletonList(StandardAuthScheme.BEARER))
                 .setProxyPreferredAuthSchemes(Collections.singletonList(StandardAuthScheme.DIGEST))
+                .setProxyPreemptiveAuthScheme(StandardAuthScheme.BASIC)
                 .setContentCompressionEnabled(false)
                 .build();
         final RequestConfig config = RequestConfig.copy(config0).build();
@@ -84,6 +86,7 @@ class TestRequestConfig {
         Assertions.assertEquals(StandardCookieSpec.STRICT, config.getCookieSpec());
         Assertions.assertEquals(Collections.singletonList(StandardAuthScheme.BEARER), config.getTargetPreferredAuthSchemes());
         Assertions.assertEquals(Collections.singletonList(StandardAuthScheme.DIGEST), config.getProxyPreferredAuthSchemes());
+        Assertions.assertEquals(StandardAuthScheme.BASIC, config.getProxyPreemptiveAuthScheme());
         Assertions.assertFalse(config.isContentCompressionEnabled());
     }
 

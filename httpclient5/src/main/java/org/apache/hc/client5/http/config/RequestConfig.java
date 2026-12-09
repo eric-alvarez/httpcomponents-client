@@ -59,6 +59,7 @@ public class RequestConfig implements Cloneable {
     private final boolean authenticationEnabled;
     private final Collection<String> targetPreferredAuthSchemes;
     private final Collection<String> proxyPreferredAuthSchemes;
+    private final String proxyPreemptiveAuthScheme;
     private final Timeout connectionRequestTimeout;
     private final Timeout connectTimeout;
     private final Timeout responseTimeout;
@@ -76,7 +77,7 @@ public class RequestConfig implements Cloneable {
      * Intended for CDI compatibility
     */
     protected RequestConfig() {
-        this(false, null, null, false, false, 0, false, null, null,
+        this(false, null, null, false, false, 0, false, null, null, null,
                 DEFAULT_CONNECTION_REQUEST_TIMEOUT, null, null, DEFAULT_CONN_KEEP_ALIVE, false, false, false, null,
                 null);
     }
@@ -91,6 +92,7 @@ public class RequestConfig implements Cloneable {
             final boolean authenticationEnabled,
             final Collection<String> targetPreferredAuthSchemes,
             final Collection<String> proxyPreferredAuthSchemes,
+            final String proxyPreemptiveAuthScheme,
             final Timeout connectionRequestTimeout,
             final Timeout connectTimeout,
             final Timeout responseTimeout,
@@ -110,6 +112,7 @@ public class RequestConfig implements Cloneable {
         this.authenticationEnabled = authenticationEnabled;
         this.targetPreferredAuthSchemes = targetPreferredAuthSchemes;
         this.proxyPreferredAuthSchemes = proxyPreferredAuthSchemes;
+        this.proxyPreemptiveAuthScheme = proxyPreemptiveAuthScheme;
         this.connectionRequestTimeout = connectionRequestTimeout;
         this.connectTimeout = connectTimeout;
         this.responseTimeout = responseTimeout;
@@ -182,6 +185,14 @@ public class RequestConfig implements Cloneable {
      */
     public Collection<String> getProxyPreferredAuthSchemes() {
         return proxyPreferredAuthSchemes;
+    }
+
+    /**
+     * @see Builder#setProxyPreemptiveAuthScheme(String)
+     * @since 5.7
+     */
+    public String getProxyPreemptiveAuthScheme() {
+        return proxyPreemptiveAuthScheme;
     }
 
     /**
@@ -270,6 +281,7 @@ public class RequestConfig implements Cloneable {
         builder.append(", authenticationEnabled=").append(authenticationEnabled);
         builder.append(", targetPreferredAuthSchemes=").append(targetPreferredAuthSchemes);
         builder.append(", proxyPreferredAuthSchemes=").append(proxyPreferredAuthSchemes);
+        builder.append(", proxyPreemptiveAuthScheme=").append(proxyPreemptiveAuthScheme);
         builder.append(", connectionRequestTimeout=").append(connectionRequestTimeout);
         builder.append(", connectTimeout=").append(connectTimeout);
         builder.append(", responseTimeout=").append(responseTimeout);
@@ -298,6 +310,7 @@ public class RequestConfig implements Cloneable {
             .setAuthenticationEnabled(config.isAuthenticationEnabled())
             .setTargetPreferredAuthSchemes(config.getTargetPreferredAuthSchemes())
             .setProxyPreferredAuthSchemes(config.getProxyPreferredAuthSchemes())
+            .setProxyPreemptiveAuthScheme(config.getProxyPreemptiveAuthScheme())
             .setConnectionRequestTimeout(config.getConnectionRequestTimeout())
             .setConnectTimeout(config.getConnectTimeout())
             .setResponseTimeout(config.getResponseTimeout())
@@ -320,6 +333,7 @@ public class RequestConfig implements Cloneable {
         private boolean authenticationEnabled;
         private Collection<String> targetPreferredAuthSchemes;
         private Collection<String> proxyPreferredAuthSchemes;
+        private String proxyPreemptiveAuthScheme;
         private Timeout connectionRequestTimeout;
         private Timeout connectTimeout;
         private Timeout responseTimeout;
@@ -477,6 +491,33 @@ public class RequestConfig implements Cloneable {
          */
         public Builder setProxyPreferredAuthSchemes(final Collection<String> proxyPreferredAuthSchemes) {
             this.proxyPreferredAuthSchemes = proxyPreferredAuthSchemes;
+            return this;
+        }
+
+        /**
+         * Determines the name of the authentication scheme to be used to authenticate
+         * with the proxy host preemptively when establishing a tunnel, that is, without
+         * waiting for the proxy to send an authentication challenge.
+         * <p>
+         * If set, a new instance of the scheme is obtained from the auth scheme registry
+         * and initialized with credentials from the {@code CredentialsProvider} for every
+         * {@code CONNECT} request, so that credentials that change over time are picked
+         * up. If the credentials provider has no credentials for the scheme, the
+         * {@code CONNECT} request is sent as it would be without this option.
+         * </p>
+         * <p>
+         * Only schemes that can produce a response without a prior challenge, such as
+         * {@code Basic} or {@code Bearer}, are suitable for preemptive authentication.
+         * </p>
+         * <p>
+         * Default: {@code null}
+         * </p>
+         *
+         * @return this instance.
+         * @since 5.7
+         */
+        public Builder setProxyPreemptiveAuthScheme(final String proxyPreemptiveAuthScheme) {
+            this.proxyPreemptiveAuthScheme = proxyPreemptiveAuthScheme;
             return this;
         }
         /**
@@ -713,6 +754,7 @@ public class RequestConfig implements Cloneable {
                     authenticationEnabled,
                     targetPreferredAuthSchemes,
                     proxyPreferredAuthSchemes,
+                    proxyPreemptiveAuthScheme,
                     connectionRequestTimeout != null ? connectionRequestTimeout : DEFAULT_CONNECTION_REQUEST_TIMEOUT,
                     connectTimeout,
                     responseTimeout,

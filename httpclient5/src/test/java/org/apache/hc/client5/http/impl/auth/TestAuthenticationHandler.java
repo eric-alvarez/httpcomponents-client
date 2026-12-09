@@ -510,6 +510,78 @@ class TestAuthenticationHandler {
                 Mockito.any(HttpContext.class));
     }
 
+    @Test
+    void testSelectPreemptively() throws Exception {
+        final HttpHost proxy = new HttpHost("proxy", 8888);
+        final ArgumentCaptor<AuthScope> authScopeCaptor = ArgumentCaptor.forClass(AuthScope.class);
+        Mockito.when(this.credentialsProvider.getCredentials(authScopeCaptor.capture(), Mockito.any()))
+                .thenReturn(new UsernamePasswordCredentials("user", "pass".toCharArray()));
+
+        Assertions.assertTrue(this.httpAuthenticator.selectPreemptively(
+                proxy, ChallengeType.PROXY, StandardAuthScheme.BASIC, this.authExchange, this.context));
+
+        Assertions.assertInstanceOf(BasicScheme.class, this.authExchange.getAuthScheme());
+        Assertions.assertEquals(AuthExchange.State.UNCHALLENGED, this.authExchange.getState());
+        final AuthScope authScope = authScopeCaptor.getValue();
+        Assertions.assertEquals("proxy", authScope.getHost());
+        Assertions.assertEquals(8888, authScope.getPort());
+        Assertions.assertTrue(StandardAuthScheme.BASIC.equalsIgnoreCase(authScope.getSchemeName()));
+        Assertions.assertEquals(ChallengeType.PROXY, authScope.getChallengeType());
+
+        final HttpRequest request = new BasicHttpRequest("CONNECT", "proxy:8888");
+        this.httpAuthenticator.addAuthResponse(proxy, ChallengeType.PROXY, request, this.authExchange, this.context);
+        Assertions.assertEquals("Basic dXNlcjpwYXNz", request.getFirstHeader(HttpHeaders.PROXY_AUTHORIZATION).getValue());
+    }
+
+    @Test
+    void testSelectPreemptivelyReplacesSchemeAfterSuccess() throws Exception {
+        this.authExchange.select(this.authScheme);
+        this.authExchange.setState(AuthExchange.State.SUCCESS);
+        Mockito.when(this.credentialsProvider.getCredentials(Mockito.any(), Mockito.any()))
+                .thenReturn(new UsernamePasswordCredentials("user", "pass".toCharArray()));
+
+        Assertions.assertTrue(this.httpAuthenticator.selectPreemptively(
+                this.defaultHost, ChallengeType.PROXY, StandardAuthScheme.BASIC, this.authExchange, this.context));
+
+        Assertions.assertInstanceOf(BasicScheme.class, this.authExchange.getAuthScheme());
+        Assertions.assertEquals(AuthExchange.State.UNCHALLENGED, this.authExchange.getState());
+    }
+
+    @Test
+    void testSelectPreemptivelyNoCredentials() throws Exception {
+        Mockito.when(this.credentialsProvider.getCredentials(Mockito.any(), Mockito.any())).thenReturn(null);
+
+        Assertions.assertFalse(this.httpAuthenticator.selectPreemptively(
+                this.defaultHost, ChallengeType.PROXY, StandardAuthScheme.BASIC, this.authExchange, this.context));
+
+        Assertions.assertNull(this.authExchange.getAuthScheme());
+        Assertions.assertEquals(AuthExchange.State.UNCHALLENGED, this.authExchange.getState());
+    }
+
+    @Test
+    void testSelectPreemptivelyUnsupportedScheme() throws Exception {
+        Assertions.assertFalse(this.httpAuthenticator.selectPreemptively(
+                this.defaultHost, ChallengeType.PROXY, StandardAuthScheme.BEARER, this.authExchange, this.context));
+
+        Assertions.assertNull(this.authExchange.getAuthScheme());
+        Mockito.verifyNoInteractions(this.credentialsProvider);
+    }
+
+    @Test
+    void testSelectPreemptivelyHandshakeInProgress() throws Exception {
+        final Queue<AuthScheme> authOptions = new LinkedList<>();
+        authOptions.add(this.authScheme);
+        this.authExchange.setState(AuthExchange.State.CHALLENGED);
+        this.authExchange.setOptions(authOptions);
+
+        Assertions.assertFalse(this.httpAuthenticator.selectPreemptively(
+                this.defaultHost, ChallengeType.PROXY, StandardAuthScheme.BASIC, this.authExchange, this.context));
+
+        Assertions.assertEquals(AuthExchange.State.CHALLENGED, this.authExchange.getState());
+        Assertions.assertSame(authOptions, this.authExchange.getAuthOptions());
+        Mockito.verifyNoInteractions(this.credentialsProvider);
+    }
+
     private static String getParam(final AuthChallenge authChallenge, final String name) {
         for (final NameValuePair param : authChallenge.getParams()) {
             if (param.getName().equalsIgnoreCase(name)) {

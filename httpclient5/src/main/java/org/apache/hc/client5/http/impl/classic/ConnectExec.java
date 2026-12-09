@@ -210,7 +210,11 @@ public final class ConnectExec implements ExecChainHandler {
         final HttpHost proxy = route.getProxyHost();
         final AuthExchange proxyAuthExchange = context.getAuthExchange(proxy);
 
-        if (authCacheKeeper != null) {
+        final String preemptiveAuthScheme = config.getProxyPreemptiveAuthScheme();
+        final boolean preemptive = preemptiveAuthScheme != null && config.isAuthenticationEnabled()
+                && authenticator.selectPreemptively(
+                        proxy, ChallengeType.PROXY, preemptiveAuthScheme, proxyAuthExchange, context);
+        if (!preemptive && authCacheKeeper != null) {
             authCacheKeeper.loadPreemptivelyFromCache(proxy, null, proxyAuthExchange, context);
         }
 

@@ -26,6 +26,7 @@
  */
 package org.apache.hc.client5.http.impl.async;
 
+import java.util.Collections;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -34,6 +35,16 @@ import org.apache.hc.client5.http.HttpRoute;
 import org.apache.hc.client5.http.async.AsyncExecCallback;
 import org.apache.hc.client5.http.async.AsyncExecChain;
 import org.apache.hc.client5.http.async.AsyncExecRuntime;
+import org.apache.hc.client5.http.auth.AuthSchemeFactory;
+import org.apache.hc.client5.http.auth.BearerToken;
+import org.apache.hc.client5.http.auth.ChallengeType;
+import org.apache.hc.client5.http.auth.CredentialsProvider;
+import org.apache.hc.client5.http.auth.StandardAuthScheme;
+import org.apache.hc.client5.http.auth.UsernamePasswordCredentials;
+import org.apache.hc.client5.http.config.RequestConfig;
+import org.apache.hc.client5.http.impl.auth.BasicScheme;
+import org.apache.hc.client5.http.impl.auth.BasicSchemeFactory;
+import org.apache.hc.client5.http.impl.auth.BearerSchemeFactory;
 import org.apache.hc.client5.http.protocol.HttpClientContext;
 import org.apache.hc.core5.concurrent.Cancellable;
 import org.apache.hc.core5.concurrent.CancellableDependency;
@@ -45,6 +56,7 @@ import org.apache.hc.core5.http.HttpHeaders;
 import org.apache.hc.core5.http.HttpHost;
 import org.apache.hc.core5.http.HttpRequest;
 import org.apache.hc.core5.http.HttpResponse;
+import org.apache.hc.core5.http.config.RegistryBuilder;
 import org.apache.hc.core5.http.message.BasicHttpResponse;
 import org.apache.hc.core5.http.nio.AsyncClientExchangeHandler;
 import org.apache.hc.core5.http.nio.RequestChannel;
@@ -127,9 +139,18 @@ class TestAsyncConnectExec {
         if (versionPolicy != null) {
             context.setHttpVersionPolicy(versionPolicy);
         }
+        return tunnelConnectRequestInContext(exec, route, context);
+    }
+
+    private HttpRequest tunnelConnectRequestInContext(final AsyncConnectExec exec, final HttpRoute route,
+            final HttpClientContext context) throws Exception {
         final AsyncClientExchangeHandler handler = tunnelExchangeHandler(exec, route, context,
                 Mockito.mock(AsyncExecCallback.class));
+        return produceConnectRequest(handler, context);
+    }
 
+    private static HttpRequest produceConnectRequest(final AsyncClientExchangeHandler handler,
+            final HttpClientContext context) throws Exception {
         final AtomicReference<HttpRequest> connectRef = new AtomicReference<>();
         final RequestChannel requestChannel = Mockito.mock(RequestChannel.class);
         Mockito.doAnswer(invocation -> {
@@ -138,6 +159,91 @@ class TestAsyncConnectExec {
         }).when(requestChannel).sendRequest(Mockito.any(), Mockito.any(), Mockito.any());
         handler.produceRequest(requestChannel, context);
         return connectRef.get();
+    }
+
+    private static HttpClientContext proxyAuthContext(final String preemptiveAuthScheme,
+            final CredentialsProvider credentialsProvider) {
+        final HttpClientContext context = HttpClientContext.create();
+        context.setRequestConfig(RequestConfig.custom()
+                .setProxyPreemptiveAuthScheme(preemptiveAuthScheme)
+                .build());
+        context.setAuthSchemeRegistry(RegistryBuilder.<AuthSchemeFactory>create()
+                .register(StandardAuthScheme.BASIC, BasicSchemeFactory.INSTANCE)
+                .register(StandardAuthScheme.BEARER, BearerSchemeFactory.INSTANCE)
+                .build());
+        context.setCredentialsProvider(credentialsProvider);
+        return context;
+    }
+
+    @Test
+    void testEstablishRouteViaProxyTunnelNoPreemptiveAuthByDefault() throws Exception {
+        final AsyncConnectExec exec = new AsyncConnectExec(proxyHttpProcessor, proxyAuthStrategy, null, true);
+        final HttpRoute route = new HttpRoute(target, null, proxy, true);
+        final HttpClientContext context = proxyAuthContext(null, (authScope, httpContext) -> new BearerToken("token"));
+
+        final HttpRequest connect = tunnelConnectRequestInContext(exec, route, context);
+
+        Assertions.assertFalse(connect.containsHeader(HttpHeaders.PROXY_AUTHORIZATION));
+    }
+
+    @Test
+    void testEstablishRouteViaProxyTunnelPreemptiveAuthUsesCurrentCredentials() throws Exception {
+        final AsyncConnectExec exec = new AsyncConnectExec(proxyHttpProcessor, proxyAuthStrategy, null, true);
+        final HttpRoute route = new HttpRoute(target, null, proxy, true);
+        final AtomicInteger count = new AtomicInteger();
+        final HttpClientContext context = proxyAuthContext(StandardAuthScheme.BEARER,
+                (authScope, httpContext) -> new BearerToken("token-" + count.incrementAndGet()));
+
+        final HttpRequest connect1 = tunnelConnectRequestInContext(exec, route, context);
+        final HttpRequest connect2 = tunnelConnectRequestInContext(exec, route, context);
+
+        Assertions.assertEquals("Bearer token-1", connect1.getFirstHeader(HttpHeaders.PROXY_AUTHORIZATION).getValue());
+        Assertions.assertEquals("Bearer token-2", connect2.getFirstHeader(HttpHeaders.PROXY_AUTHORIZATION).getValue());
+    }
+
+    @Test
+    void testEstablishRouteViaProxyTunnelPreemptiveAuthNoCredentials() throws Exception {
+        final AsyncConnectExec exec = new AsyncConnectExec(proxyHttpProcessor, proxyAuthStrategy, null, true);
+        final HttpRoute route = new HttpRoute(target, null, proxy, true);
+        final HttpClientContext context = proxyAuthContext(StandardAuthScheme.BEARER, (authScope, httpContext) -> null);
+
+        final HttpRequest connect = tunnelConnectRequestInContext(exec, route, context);
+
+        Assertions.assertFalse(connect.containsHeader(HttpHeaders.PROXY_AUTHORIZATION));
+    }
+
+    @Test
+    void testEstablishRouteViaProxyTunnelPreemptiveAuthChallengedForOtherScheme() throws Exception {
+        // The CONNECT re-sent in response to a challenge must answer that challenge
+        // rather than repeat the preemptive scheme.
+        final AsyncConnectExec exec = new AsyncConnectExec(proxyHttpProcessor, proxyAuthStrategy, null, true);
+        final HttpRoute route = new HttpRoute(target, null, proxy, true);
+        final HttpClientContext context = proxyAuthContext(StandardAuthScheme.BEARER, (authScope, httpContext) ->
+                StandardAuthScheme.BASIC.equalsIgnoreCase(authScope.getSchemeName())
+                        ? new UsernamePasswordCredentials("user", "pass".toCharArray())
+                        : new BearerToken("token"));
+        Mockito.when(proxyAuthStrategy.select(Mockito.eq(ChallengeType.PROXY), Mockito.any(), Mockito.any()))
+                .thenReturn(Collections.singletonList(new BasicScheme()));
+
+        final AtomicReference<AsyncClientExchangeHandler> handlerRef = new AtomicReference<>();
+        final AsyncClientExchangeHandler handler1 = tunnelExchangeHandler(exec, route, context,
+                Mockito.mock(AsyncExecCallback.class));
+        final HttpRequest connect1 = produceConnectRequest(handler1, context);
+        Assertions.assertEquals("Bearer token", connect1.getFirstHeader(HttpHeaders.PROXY_AUTHORIZATION).getValue());
+
+        Mockito.doAnswer(invocation -> {
+            handlerRef.set(invocation.getArgument(1, AsyncClientExchangeHandler.class));
+            return Mockito.mock(Cancellable.class);
+        }).when(execRuntime).execute(Mockito.anyString(), Mockito.any(), Mockito.any());
+        final HttpResponse response = new BasicHttpResponse(407, "Proxy Authentication Required");
+        response.setHeader(HttpHeaders.PROXY_AUTHENTICATE, StandardAuthScheme.BASIC + " realm=test");
+        handler1.consumeResponse(response, null, context);
+        handler1.streamEnd(null);
+
+        final AsyncClientExchangeHandler handler2 = handlerRef.get();
+        Assertions.assertNotNull(handler2, "CONNECT must have been re-sent");
+        final HttpRequest connect2 = produceConnectRequest(handler2, context);
+        Assertions.assertEquals("Basic dXNlcjpwYXNz", connect2.getFirstHeader(HttpHeaders.PROXY_AUTHORIZATION).getValue());
     }
 
     @Test

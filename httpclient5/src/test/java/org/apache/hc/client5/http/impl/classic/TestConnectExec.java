@@ -29,19 +29,25 @@ package org.apache.hc.client5.http.impl.classic;
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
 import java.util.Collections;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.apache.hc.client5.http.AuthenticationStrategy;
 import org.apache.hc.client5.http.HttpRoute;
 import org.apache.hc.client5.http.RouteInfo;
+import org.apache.hc.client5.http.auth.AuthSchemeFactory;
 import org.apache.hc.client5.http.auth.AuthScope;
+import org.apache.hc.client5.http.auth.BearerToken;
 import org.apache.hc.client5.http.auth.ChallengeType;
 import org.apache.hc.client5.http.auth.CredentialsProvider;
 import org.apache.hc.client5.http.auth.StandardAuthScheme;
 import org.apache.hc.client5.http.classic.ExecChain;
 import org.apache.hc.client5.http.classic.ExecRuntime;
 import org.apache.hc.client5.http.classic.methods.HttpGet;
+import org.apache.hc.client5.http.config.RequestConfig;
 import org.apache.hc.client5.http.entity.EntityBuilder;
 import org.apache.hc.client5.http.impl.auth.BasicScheme;
+import org.apache.hc.client5.http.impl.auth.BearerSchemeFactory;
 import org.apache.hc.client5.http.impl.auth.CredentialsProviderBuilder;
 import org.apache.hc.client5.http.protocol.HttpClientContext;
 import org.apache.hc.core5.http.ClassicHttpRequest;
@@ -53,6 +59,7 @@ import org.apache.hc.core5.http.HttpHeaders;
 import org.apache.hc.core5.http.HttpHost;
 import org.apache.hc.core5.http.HttpRequest;
 import org.apache.hc.core5.http.HttpVersion;
+import org.apache.hc.core5.http.config.RegistryBuilder;
 import org.apache.hc.core5.http.io.entity.StringEntity;
 import org.apache.hc.core5.http.message.BasicClassicHttpResponse;
 import org.apache.hc.core5.http.protocol.HttpProcessor;
@@ -367,6 +374,80 @@ class TestConnectExec {
         final ExecChain.Scope scope = new ExecChain.Scope("test", route, request, execRuntime, context);
         Assertions.assertThrows(HttpException.class, () ->
                 exec.execute(request, scope, execChain));
+    }
+
+    private static HttpClientContext proxyAuthContext(final String preemptiveAuthScheme,
+            final CredentialsProvider credentialsProvider) {
+        final HttpClientContext context = HttpClientContext.create();
+        context.setRequestConfig(RequestConfig.custom()
+                .setProxyPreemptiveAuthScheme(preemptiveAuthScheme)
+                .build());
+        context.setAuthSchemeRegistry(RegistryBuilder.<AuthSchemeFactory>create()
+                .register(StandardAuthScheme.BEARER, BearerSchemeFactory.INSTANCE)
+                .build());
+        context.setCredentialsProvider(credentialsProvider);
+        return context;
+    }
+
+    private List<ClassicHttpRequest> establishProxyTunnel(final HttpClientContext context, final int times) throws Exception {
+        final HttpRoute route = new HttpRoute(target, null, proxy, true);
+        final ClassicHttpRequest request = new HttpGet("http://bar/test");
+
+        Mockito.when(execRuntime.isEndpointConnected()).thenReturn(false);
+        Mockito.when(execRuntime.execute(Mockito.anyString(), Mockito.any(), Mockito.any()))
+                .thenAnswer(invocation -> new BasicClassicHttpResponse(200, "OK"));
+
+        final ExecChain.Scope scope = new ExecChain.Scope("test", route, request, execRuntime, context);
+        for (int i = 0; i < times; i++) {
+            exec.execute(request, scope, execChain);
+        }
+
+        final ArgumentCaptor<ClassicHttpRequest> reqCaptor = ArgumentCaptor.forClass(ClassicHttpRequest.class);
+        Mockito.verify(execRuntime, Mockito.times(times)).execute(Mockito.anyString(), reqCaptor.capture(), Mockito.same(context));
+        return reqCaptor.getAllValues();
+    }
+
+    @Test
+    void testEstablishRouteViaProxyTunnelNoPreemptiveAuthByDefault() throws Exception {
+        final HttpClientContext context = proxyAuthContext(null, (authScope, httpContext) -> new BearerToken("token"));
+
+        final ClassicHttpRequest connect = establishProxyTunnel(context, 1).get(0);
+
+        Assertions.assertFalse(connect.containsHeader(HttpHeaders.PROXY_AUTHORIZATION));
+    }
+
+    @Test
+    void testEstablishRouteViaProxyTunnelPreemptiveAuth() throws Exception {
+        final HttpClientContext context = proxyAuthContext(StandardAuthScheme.BEARER,
+                (authScope, httpContext) -> new BearerToken("token"));
+
+        final ClassicHttpRequest connect = establishProxyTunnel(context, 1).get(0);
+
+        final Header h = connect.getFirstHeader(HttpHeaders.PROXY_AUTHORIZATION);
+        Assertions.assertNotNull(h, "Proxy-Authorization header must be present");
+        Assertions.assertEquals("Bearer token", h.getValue());
+    }
+
+    @Test
+    void testEstablishRouteViaProxyTunnelPreemptiveAuthUsesCurrentCredentials() throws Exception {
+        final AtomicInteger count = new AtomicInteger();
+        final HttpClientContext context = proxyAuthContext(StandardAuthScheme.BEARER,
+                (authScope, httpContext) -> new BearerToken("token-" + count.incrementAndGet()));
+
+        final List<ClassicHttpRequest> connects = establishProxyTunnel(context, 2);
+
+        Assertions.assertEquals("Bearer token-1", connects.get(0).getFirstHeader(HttpHeaders.PROXY_AUTHORIZATION).getValue());
+        Assertions.assertEquals("Bearer token-2", connects.get(1).getFirstHeader(HttpHeaders.PROXY_AUTHORIZATION).getValue());
+    }
+
+    @Test
+    void testEstablishRouteViaProxyTunnelPreemptiveAuthNoCredentials() throws Exception {
+        final HttpClientContext context = proxyAuthContext(StandardAuthScheme.BEARER, (authScope, httpContext) -> null);
+
+        final ClassicHttpRequest connect = establishProxyTunnel(context, 1).get(0);
+
+        Assertions.assertFalse(connect.containsHeader(HttpHeaders.PROXY_AUTHORIZATION));
+        Assertions.assertNull(context.getAuthExchange(proxy).getAuthScheme());
     }
 
     static class ConnectionState {
